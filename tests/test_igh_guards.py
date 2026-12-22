@@ -352,6 +352,8 @@ def test_temp_allowance_rejects_audit_bypasses(command):
         # Dot-dot look-alikes below Temp/.
         "Remove-Item -Recurse -Force Artifacts/Temp/..*",
         "Remove-Item -Recurse -Force Artifacts/Temp/x/..:/y",
+        # G1: mixed quotes leave a string open while each quote count is even.
+        "Remove-Item -Recurse -Force Artifacts/Temp/a' \"Artifacts/Temp/b 'Artifacts/Temp/c\";echo \",'\"',src",
     ],
 )
 def test_temp_allowance_rejects_reaudit_bypasses(command):

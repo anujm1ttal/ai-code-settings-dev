@@ -216,6 +216,8 @@ function rmRecursiveOnProtectedRoot(command) {
 const TEMP_PURGE_PATH = /^(?:(?:\.[\\/])?|(?:[A-Za-z]:|[\\/])[\w.@+:\\/-]*[\\/])Artifacts[\\/]Temp[\\/][\w.@+:*\\/-]*$/;
 
 function isTempPurgePath(token) {
+  // Bare, or wrapped in one matching pair: no token may leave a string open.
+  if (!/^(["']?)[^"']*\1$/.test(token)) return false;
   const p = stripQuotes(token);
   if (hasDotDot(p) || !TEMP_PURGE_PATH.test(p)) return false;
   // Something must be named below Temp/: `Temp/.` and `Temp/...` are Temp itself.
