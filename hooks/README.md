@@ -228,8 +228,10 @@ To customize, edit the `BLOCKED_*` constants in `guard-paths.js`.
 `guard-commands.js` matches both the Bash and PowerShell tools and blocks:
 - `rm -rf /`, `rm -rf ~`, `rm -rf C:/` (drive root), `rm -r .`
 - Windows: `del`/`rd`/`rmdir … /s`, `format X:`
+- `rm -r` (any flag order) on `Artifacts` or `.git` (also `Artifacts/*`, `./Artifacts`, absolute paths ending in either); only a segment whose first word is `rm` counts, so prose and `git rm` are not denied (SEC-1)
 - PowerShell: `Remove-Item -Recurse -Force`, `Format-Volume`, `Clear-Disk`
-- `git push --force` / `git push -f` (allows `--force-with-lease`), `git reset --hard`, `git clean -fd`
+- `git push --force` / `git push -f` (allows `--force-with-lease`), `git reset --hard`, and `git clean` with force + `-d` in any flag order (`-fd`, `-df`, `-d -f`, `--force -d`) — all three also when git global options sit before the subcommand (`git -C <path> …`, `-c k=v`, `--git-dir`, `--no-pager`) (SEC-1)
+- **Exemption — Artifacts/Temp purge (SEC-1)**: a recursive delete is allowed when every path argument sits strictly under `Artifacts/Temp/` (relative, `./`, or absolute), has no `..` segment and no shell metacharacters (`$`, backticks, parentheses). Judged per command segment (`;`, `&&`, `|`), so `Remove-Item -Recurse -Force Artifacts/Temp/x; Remove-Item -Recurse -Force src` still denies. In bash this is the existing allow (`rm -rf Artifacts/Temp/x`) made explicit; in PowerShell it carves the one exception out of `Remove-Item -Recurse -Force`. Known limit: bash `rm -rf` with an absolute `C:/…` path still hits the drive-root pattern
 - `DROP TABLE`, `DELETE FROM` (without WHERE), `TRUNCATE TABLE`
 - Fork bombs, block-device writes, piped curl-to-shell
 - **Commit messages with AI attribution trailers**: `Co-Authored-By: Claude` or `Generated with Claude Code` (standards.md deny-list; both shells detected)

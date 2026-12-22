@@ -152,6 +152,95 @@ function referencesLicensedSourceRoot(command) {
   return source_roots.some((root) => normalized.includes(root));
 }
 
+// --- Destructive-form guards (SEC-1 T2) -------------------------------------
+// Prefix that tolerates git global options between `git` and the subcommand
+// (`-C <path>`, `-c k=v`, `--git-dir[=]<p>`, `--no-pager`, ...). Without it
+// `git -C Artifacts reset --hard` slipped past every `git\s+reset` pattern.
+// The zero-option form is a subset, so every command denied before stays denied.
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"']+)`;
+const GIT_OPT =
+  String.raw`(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=${GIT_ARG}|\s+${GIT_ARG})|--[a-z][a-z-]*|-[pP])`;
+const GIT = String.raw`git(?:\s+${GIT_OPT})*\s+`;
+
+// Split into simple commands so an allowance judged on one segment can never
+// vouch for another (`rm -rf Artifacts/Temp/x; rm -rf src`).
+function commandSegments(command) {
+  return command.split(/\r?\n|;|&&?|\|\|?/).map((s) => s.trim()).filter(Boolean);
+}
+
+const hasDotDot = (p) => /(^|[\\/])\.\.([\\/]|$)/.test(p);
+
+// `git clean` deletes untracked files only with force; `-d` adds directories.
+// Flags may come in any order or be split (`-d -f`, `--force -d`).
+function gitCleanForceDirs(command) {
+  const re = new RegExp(GIT + String.raw`clean\b([^\n;&|]*)`, 'g');
+  for (const m of command.matchAll(re)) {
+    const tokens = m[1].split(/\s+/).filter(Boolean);
+    const shortFlags = tokens.filter((t) => /^-[A-Za-z]+$/.test(t)).join('');
+    const force = shortFlags.includes('f') || tokens.includes('--force');
+    if (force && shortFlags.includes('d')) return true;
+  }
+  return false;
+}
+
+// Recursive rm on the project state dir or the repository itself. Only a
+// segment whose first word is `rm` counts (after sudo/subshell wrappers), so a
+// commit message or `git rm` merely naming the form is not denied.
+const RM_PROTECTED_BASENAMES = new Set(['artifacts', '.git']);
+const RM_WRAPPERS = new Set(['sudo', 'command', 'time', 'nohup']);
+
+function rmRecursiveOnProtectedRoot(command) {
+  for (const segment of commandSegments(command)) {
+    const tokens = segment.split(/\s+/).map((t) => t.replace(/^[({`$]+/, ''));
+    while (tokens.length && RM_WRAPPERS.has(tokens[0])) tokens.shift();
+    if (!tokens.length || !/^(?:.*[\\/])?rm$/.test(tokens[0].replace(/^\\/, ''))) continue;
+    const args = tokens.slice(1);
+    const recursive = args.some((a) => /^-[A-Za-z]*[rR][A-Za-z]*$/.test(a) || a === '--recursive');
+    if (!recursive) continue;
+    const protectedHit = args
+      .filter((a) => !a.startsWith('-'))
+      .map((a) => stripQuotes(a).replace(/\\/g, '/').replace(/(\/\*?|\/\.)+$/, ''))
+      .some((a) => RM_PROTECTED_BASENAMES.has(a.split('/').pop().toLowerCase()));
+    if (protectedHit) return true;
+  }
+  return false;
+}
+
+// Recursive delete allowance for the /handoff purge: a path is purgeable only
+// if it sits strictly under Artifacts/Temp/ (relative, ./, or absolute) with no
+// `..` segment and no shell metacharacters (variables, subexpressions, globs
+// outside a trailing `*`). Anything unprovable stays denied.
+const TEMP_PURGE_PATH = /^(?:(?:\.[\\/])?|(?:[A-Za-z]:|[\\/])[\w.@+:\\/-]*[\\/])Artifacts[\\/]Temp[\\/][\w.@+:*\\/-]*$/;
+
+function isTempPurgePath(token) {
+  const p = stripQuotes(token);
+  return !hasDotDot(p) && TEMP_PURGE_PATH.test(p);
+}
+
+function psPurgeIsTempOnly(command) {
+  let sawRemoveItem = false;
+  for (const segment of commandSegments(command)) {
+    if (!/Remove-Item\b/i.test(segment)) {
+      // -Recurse/-Force outside any Remove-Item segment: not provably the purge.
+      if (/-Recurse\b|-Force\b/i.test(segment)) return false;
+      continue;
+    }
+    sawRemoveItem = true;
+    const tokens = segment.split(/\s+/).slice(1);
+    if (segment.split(/\s+/)[0].toLowerCase() !== 'remove-item') return false;
+    const paths = [];
+    for (const t of tokens) {
+      if (/^-[A-Za-z]+$/.test(t)) continue; // a plain parameter name
+      if (t.startsWith('-')) return false; // `-Recurse:$true`, `-x:y`: unproven
+      paths.push(t);
+    }
+    if (paths.length === 0 || !paths.every(isTempPurgePath)) return false;
+  }
+  return sawRemoveItem;
+}
+
+const PS_RECURSE_FORCE = /Remove-Item\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)/i;
+
 const BLOCKED_PATTERNS = [
   // Source-redirect guard (IGH-1 T2) — see helpers above.
   {
@@ -174,14 +263,20 @@ const BLOCKED_PATTERNS = [
   { pattern: /mkfs\./i, reason: 'Filesystem format command.' },
 
   // Destructive filesystem operations — PowerShell
-  { pattern: /Remove-Item\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)/i, reason: 'PowerShell recursive force delete (Remove-Item -Recurse -Force).' },
+  {
+    pattern: { test: (command) => PS_RECURSE_FORCE.test(command) && !psPurgeIsTempOnly(command) },
+    reason: 'PowerShell recursive force delete (Remove-Item -Recurse -Force). Only paths under Artifacts/Temp/ (no `..`) are exempt.',
+  },
   { pattern: /\bFormat-Volume\b/i, reason: 'PowerShell volume format.' },
   { pattern: /\bClear-Disk\b/i, reason: 'PowerShell disk wipe.' },
 
   // Git destructive operations (allow --force-with-lease)
-  { pattern: /git\s+push\b[^\n]*(--force\b(?!-with-lease)|\s-f\b)/, reason: 'Force push. Use --force-with-lease instead.' },
-  { pattern: /git\s+reset\s+[^\n]*--hard/, reason: 'git reset --hard discards uncommitted changes.' },
-  { pattern: /git\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d/, reason: 'git clean -fd removes untracked files and directories permanently.' },
+  { pattern: new RegExp(GIT + String.raw`push\b[^\n]*(--force\b(?!-with-lease)|\s-f\b)`), reason: 'Force push. Use --force-with-lease instead.' },
+  { pattern: new RegExp(GIT + String.raw`reset\s+[^\n]*--hard`), reason: 'git reset --hard discards uncommitted changes.' },
+  { pattern: { test: gitCleanForceDirs }, reason: 'git clean -fd removes untracked files and directories permanently.' },
+
+  // Recursive delete of project state or the repo itself (SEC-1 T2)
+  { pattern: { test: rmRecursiveOnProtectedRoot }, reason: 'Recursive delete of Artifacts/ or .git (project state / repository history).' },
 
   // Database destruction
   { pattern: /DROP\s+(TABLE|DATABASE|SCHEMA)/i, reason: 'SQL destructive operation.' },
