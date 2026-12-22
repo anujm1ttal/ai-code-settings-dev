@@ -152,6 +152,115 @@ function referencesLicensedSourceRoot(command) {
   return source_roots.some((root) => normalized.includes(root));
 }
 
+// --- Destructive-form guards (SEC-1 T2) -------------------------------------
+// Prefix that tolerates git global options between `git` and the subcommand
+// (`-C <path>`, `-c k=v`, `--git-dir[=]<p>`, `--no-pager`, ...). Without it
+// `git -C Artifacts reset --hard` slipped past every `git\s+reset` pattern.
+// The zero-option form is a subset, so every command denied before stays denied.
+// An unquoted option value never starts with `-`: allowing it made `--git-dir
+// --git-dir ...` parse two ways per repeat and backtrack past the hook limit.
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`;
+const GIT_OPT =
+  String.raw`(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=${GIT_ARG}|\s+${GIT_ARG})|--[a-z][a-z-]*|-[pP])`;
+const GIT = String.raw`git(?:\s+${GIT_OPT})*\s+`;
+
+// Split into simple commands so an allowance judged on one segment can never
+// vouch for another (`rm -rf Artifacts/Temp/x; rm -rf src`).
+function commandSegments(command) {
+  return command.split(/\r?\n|;|&&?|\|\|?/).map((s) => s.trim()).filter(Boolean);
+}
+
+const hasDotDot = (p) => /(^|[\\/])\.\.([\\/]|$)/.test(p);
+
+// `git clean` deletes untracked files only with force; `-d` adds directories.
+// Flags may come in any order or be split (`-d -f`, `--force -d`).
+function gitCleanForceDirs(command) {
+  const re = new RegExp(GIT + String.raw`clean\b([^\n;&|]*)`, 'g');
+  for (const m of command.matchAll(re)) {
+    // Quotes, parens and redirects end a flag too (`(git clean -fd)`).
+    const tokens = m[1].split(/[\s()<>"'`]+/).filter(Boolean);
+    const shortFlags = tokens.filter((t) => /^-[A-Za-z]+$/.test(t)).join('');
+    const force = shortFlags.includes('f') || tokens.includes('--force');
+    if (force && shortFlags.includes('d')) return true;
+  }
+  return false;
+}
+
+// Recursive rm on the project state dir or the repository itself. Only a
+// segment whose first word is `rm` counts (after sudo/subshell wrappers), so a
+// commit message or `git rm` merely naming the form is not denied.
+const RM_PROTECTED_BASENAMES = new Set(['artifacts', '.git']);
+const RM_WRAPPERS = new Set(['sudo', 'command', 'time', 'nohup']);
+
+function rmRecursiveOnProtectedRoot(command) {
+  for (const segment of commandSegments(command)) {
+    const tokens = segment.split(/\s+/).map((t) => t.replace(/^[({`$]+/, ''));
+    while (tokens.length && RM_WRAPPERS.has(tokens[0])) tokens.shift();
+    if (!tokens.length || !/^(?:.*[\\/])?rm$/.test(tokens[0].replace(/^\\/, ''))) continue;
+    const args = tokens.slice(1);
+    const recursive = args.some((a) => /^-[A-Za-z]*[rR][A-Za-z]*$/.test(a) || a === '--recursive');
+    if (!recursive) continue;
+    const protectedHit = args
+      .filter((a) => !a.startsWith('-'))
+      .map((a) => stripQuotes(a).replace(/\\/g, '/').replace(/(\/\*?|\/\.)+$/, ''))
+      .some((a) => RM_PROTECTED_BASENAMES.has(a.split('/').pop().toLowerCase()));
+    if (protectedHit) return true;
+  }
+  return false;
+}
+
+// Recursive delete allowance for the /handoff purge: a path is purgeable only
+// if it sits strictly under Artifacts/Temp/ (relative, ./, or absolute) with no
+// `..` segment and no shell metacharacters (variables, subexpressions, globs
+// outside a trailing `*`). Anything unprovable stays denied.
+const TEMP_PURGE_PATH = /^(?:(?:\.[\\/])?|(?:[A-Za-z]:|[\\/])[\w.@+:\\/-]*[\\/])Artifacts[\\/]Temp[\\/][\w.@+:*\\/-]*$/;
+
+function isTempPurgePath(token) {
+  // Bare, or wrapped in one matching pair: no token may leave a string open.
+  if (!/^(["']?)[^"']*\1$/.test(token)) return false;
+  const p = stripQuotes(token);
+  if (hasDotDot(p) || !TEMP_PURGE_PATH.test(p)) return false;
+  // Something must be named below Temp/: `Temp/.` and `Temp/...` are Temp itself.
+  const below = p.split(/Artifacts[\\/]Temp[\\/]/i).pop().split(/[\\/]/);
+  // Dot-dot look-alikes (`..*`, `..:`) and stream/drive colons are unproven too.
+  return below.some((s) => !/^\.*$/.test(s)) && !below.some((s) => /^\.\.|:/.test(s));
+}
+
+// Parameters that take no value or take the path itself. Any other one (-Exclude,
+// -Filter, ...) can swallow a Temp path and leave the real target unnamed.
+const PS_PURGE_PARAMS = new Set(['-recurse', '-force', '-path', '-literalpath']);
+// The only commands allowed to share a line with a purge. A deny-list of delete
+// aliases and .NET calls could never be complete.
+const PS_PURGE_COMPANIONS = /^(?:Write-Output|Write-Host|echo|Test-Path|Get-ChildItem|Set-Location|cd)(?=\s|$)[^$@(){}`]*$/i;
+const SINGLE_PIPE = /(^|[^|])\|(?!\|)/;
+
+function psPurgeIsTempOnly(command) {
+  // Pipeline input gives Remove-Item targets that are not on its own line.
+  if (SINGLE_PIPE.test(command)) return false;
+  // PowerShell ends a line at a lone CR; commandSegments does not.
+  if (/\r(?!\n)/.test(command)) return false;
+  let sawRemoveItem = false;
+  for (const segment of commandSegments(command)) {
+    // An unpaired quote means the split cut through a quoted string.
+    if (['"', "'"].some((q) => segment.split(q).length % 2 === 0)) return false;
+    const [name, ...args] = segment.split(/\s+/);
+    if (name.toLowerCase() !== 'remove-item') {
+      if (!PS_PURGE_COMPANIONS.test(segment)) return false;
+      continue;
+    }
+    sawRemoveItem = true;
+    const paths = [];
+    for (const arg of args) {
+      if (!arg.startsWith('-')) paths.push(arg);
+      else if (!PS_PURGE_PARAMS.has(arg.toLowerCase())) return false;
+    }
+    if (paths.length === 0 || !paths.every(isTempPurgePath)) return false;
+  }
+  return sawRemoveItem;
+}
+
+const PS_RECURSE_FORCE = /Remove-Item\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)/i;
+
 const BLOCKED_PATTERNS = [
   // Source-redirect guard (IGH-1 T2) — see helpers above.
   {
@@ -174,14 +283,25 @@ const BLOCKED_PATTERNS = [
   { pattern: /mkfs\./i, reason: 'Filesystem format command.' },
 
   // Destructive filesystem operations — PowerShell
-  { pattern: /Remove-Item\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)/i, reason: 'PowerShell recursive force delete (Remove-Item -Recurse -Force).' },
+  {
+    pattern: { test: (command) => PS_RECURSE_FORCE.test(command) && !psPurgeIsTempOnly(command) },
+    reason: 'PowerShell recursive force delete (Remove-Item -Recurse -Force). Only paths under Artifacts/Temp/ (no `..`) are exempt.',
+  },
   { pattern: /\bFormat-Volume\b/i, reason: 'PowerShell volume format.' },
   { pattern: /\bClear-Disk\b/i, reason: 'PowerShell disk wipe.' },
 
   // Git destructive operations (allow --force-with-lease)
-  { pattern: /git\s+push\b[^\n]*(--force\b(?!-with-lease)|\s-f\b)/, reason: 'Force push. Use --force-with-lease instead.' },
-  { pattern: /git\s+reset\s+[^\n]*--hard/, reason: 'git reset --hard discards uncommitted changes.' },
-  { pattern: /git\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d/, reason: 'git clean -fd removes untracked files and directories permanently.' },
+  { pattern: new RegExp(GIT + String.raw`push\b[^\n]*(--force\b(?!-with-lease)|\s-f\b)`), reason: 'Force push. Use --force-with-lease instead.' },
+  { pattern: new RegExp(GIT + String.raw`reset\s+[^\n]*--hard`), reason: 'git reset --hard discards uncommitted changes.' },
+  // The plain-text form is kept beside the flag parser so wrapped commands the
+  // parser cannot split stay denied.
+  {
+    pattern: { test: (command) => gitCleanForceDirs(command) || /git\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d/.test(command) },
+    reason: 'git clean -fd removes untracked files and directories permanently.',
+  },
+
+  // Recursive delete of project state or the repo itself (SEC-1 T2)
+  { pattern: { test: rmRecursiveOnProtectedRoot }, reason: 'Recursive delete of Artifacts/ or .git (project state / repository history).' },
 
   // Database destruction
   { pattern: /DROP\s+(TABLE|DATABASE|SCHEMA)/i, reason: 'SQL destructive operation.' },

@@ -193,6 +193,204 @@ def test_existing_denies_still_fire():
     )
 
 
+# ---------------------------------------------------------------------------
+# SEC-1 T1 — destructive-form gaps + Artifacts/Temp purge allowance
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C Artifacts reset --hard",
+        'git -C "C:/some dir/repo" reset --hard HEAD~1',
+        "git -c core.autocrlf=false reset --hard",
+        "git --git-dir=.git reset --hard",
+        "git --no-pager reset --hard",
+    ],
+)
+def test_git_reset_hard_denied_with_global_options(command):
+    assert_denied(command, expect_reason="discards uncommitted changes")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C Artifacts push --force",
+        "git -C Artifacts push -f origin main",
+        "git -C ../state push origin main --force",
+        "git -c push.default=simple push --force",
+        "git push --force",
+    ],
+)
+def test_git_force_push_denied_with_global_options(command):
+    assert_denied(command, expect_reason="Force push")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clean -df",
+        "git clean -fd",
+        "git clean -xdf",
+        "git clean -d -f",
+        "git clean -f -d",
+        "git clean --force -d",
+        "git -C Artifacts clean -df",
+    ],
+)
+def test_git_clean_denied_in_any_flag_order(command):
+    assert_denied(command, expect_reason="git clean")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf Artifacts",
+        "rm -fr Artifacts",
+        "rm -r -f Artifacts/",
+        "rm -rf ./Artifacts",
+        "rm -rf Artifacts/*",
+        "rm -rf .git",
+        "rm -rf .git/",
+        "rm -rf /c/work/proj/.git",
+        "sudo rm -rf .git",
+        "cd proj && rm -rf Artifacts",
+        "rm -rf Artifacts/Temp/old; rm -rf Artifacts",
+        "rm -r Artifacts",
+        "rm -Recurse Artifacts",
+    ],
+)
+def test_rm_recursive_on_artifacts_root_or_git_denied(command):
+    assert_denied(command, expect_reason="Artifacts/ or .git")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Bash: recursive delete under Artifacts/Temp/ (the /handoff purge).
+        "rm -rf Artifacts/Temp/old_phase",
+        "rm -rf Artifacts/Temp/*",
+        "rm -rf ./Artifacts/Temp/sec-1_probe",
+        # PowerShell: same purge, both separators, either parameter order.
+        "Remove-Item -Recurse -Force Artifacts/Temp/old_phase",
+        "Remove-Item -Recurse -Force Artifacts\\Temp\\*",
+        "Remove-Item -Path Artifacts/Temp/x -Recurse -Force",
+        "Remove-Item -Recurse -Force -LiteralPath Artifacts/Temp/a",
+        "Remove-Item -Recurse -Force C:/Users/me/source/repos/proj/Artifacts/Temp/y",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; Write-Output done",
+        # Near-misses that are NOT the protected targets.
+        "rm -rf .github/old",
+        "rm -rf Artifacts_old",
+        "git -C Artifacts push",
+        "git -C Artifacts push --force-with-lease",
+        "git -C Artifacts status",
+        "git clean -n",
+        "git clean -nd",
+        "git clean -f",
+    ],
+)
+def test_temp_purge_and_near_misses_pass(command):
+    assert_allowed(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # HR1 controls: the Temp allowance must not widen beyond Temp/ itself.
+        "Remove-Item -Recurse -Force Artifacts/Temp/../x",
+        "Remove-Item -Recurse -Force Artifacts\\Temp\\..\\..\\src",
+        "Remove-Item -Recurse -Force src",
+        "Remove-Item -Recurse -Force Artifacts",
+        "Remove-Item -Recurse -Force Artifacts/Temp",
+        "Remove-Item -Recurse -Force src/Artifacts/Temp/x",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; Remove-Item -Recurse -Force src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x && Remove-Item -Recurse -Force src",
+        "Get-ChildItem src | Remove-Item -Recurse -Force",
+        "Remove-Item -Recurse -Force $env:WORK/Artifacts/Temp/y",
+    ],
+)
+def test_temp_allowance_does_not_widen(command):
+    assert_denied(command, expect_reason="PowerShell recursive force delete")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F1: a Temp path handed to another parameter, or pipeline input.
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Exclude Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Filter Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Include Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -ErrorVariable Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Path Artifacts/Temp/x",
+        "Remove-Item -Recurse -Force -Exclude Artifacts/Temp/x",
+        # F3: the purge must not vouch for another command on the same line.
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; ri -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; rm -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; [IO.Directory]::Delete('src', $true)",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; Write-Output $(ri -r -fo src)",
+        # F5: these name Temp/ itself, not something under it.
+        "Remove-Item -Recurse -Force Artifacts/Temp/",
+        "Remove-Item -Recurse -Force Artifacts/Temp/.",
+        "Remove-Item -Recurse -Force Artifacts/Temp/...",
+    ],
+)
+def test_temp_allowance_rejects_audit_bypasses(command):
+    assert_denied(command, expect_reason="PowerShell recursive force delete")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # R1: a separator inside quotes must not hide the real target.
+        'Remove-Item -Recurse -Force "Artifacts/Temp/x;echo /../../../src"',
+        'Remove-Item -Recurse -Force Artifacts/Temp/x";echo ",src',
+        "Remove-Item -Recurse -Force Artifacts/Temp/x';echo ',src",
+        'Remove-Item -Recurse -Force "Artifacts/Temp/x&cd /../../../src"',
+        # R2: PowerShell reads a lone CR as a new line; `cd#` is not `cd`.
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; echo hi\rri -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; cd# src",
+        # Dot-dot look-alikes below Temp/.
+        "Remove-Item -Recurse -Force Artifacts/Temp/..*",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x/..:/y",
+        # G1: mixed quotes leave a string open while each quote count is even.
+        "Remove-Item -Recurse -Force Artifacts/Temp/a' \"Artifacts/Temp/b 'Artifacts/Temp/c\";echo \",'\"',src",
+    ],
+)
+def test_temp_allowance_rejects_reaudit_bypasses(command):
+    assert_denied(command, expect_reason="PowerShell recursive force delete")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'Remove-Item -Recurse -Force "Artifacts/Temp/a"',
+        "Remove-Item -Recurse -Force Artifacts/Temp/a\r\nWrite-Output 'done'",
+    ],
+)
+def test_temp_purge_still_passes_quoted_and_crlf(command):
+    assert_allowed(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -c "git clean -fd"',
+        "(git clean -fd)",
+        "echo $(git clean -fd)",
+        "git clean -fd>log.txt",
+        'pwsh -Command "git clean -fdx"',
+        "(git -C Artifacts clean -df)",
+    ],
+)
+def test_git_clean_denied_when_wrapped(command):
+    assert_denied(command, expect_reason="git clean")
+
+
+def test_guard_stays_fast_on_repeated_git_options():
+    # F4: ambiguous option parsing backtracked exponentially past the hook limit.
+    assert_allowed("git " + "--git-dir " * 40 + "status")
+
+
 def test_guard_commands_fails_open_on_malformed_input():
     result = run_hook("guard-commands.js", "{not json")
     assert result.returncode == 0

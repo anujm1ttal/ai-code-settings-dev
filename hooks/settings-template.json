@@ -12,7 +12,7 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/session-boot.js\"",
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
@@ -24,7 +24,7 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/guard-paths.js\"",
-            "timeout": 3
+            "timeout": 15
           }
         ]
       },
@@ -34,7 +34,7 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/guard-commands.js\"",
-            "timeout": 3
+            "timeout": 15
           }
         ]
       },
@@ -88,17 +88,17 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/nudge-handoff.js\"",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/evidence-gate.js\"",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/guard-shared-state.js\"",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
