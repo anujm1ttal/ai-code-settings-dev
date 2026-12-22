@@ -83,7 +83,12 @@ EXCLUDED_PATHS: tuple[str, ...] = (
 # skills/code-map/ is the second entry: licensed content installed only in ~/.claude/,
 # never vendored here. deploy.sh preserves it via `sync_tree.py --preserve code-map/`
 # (tests/test_verify_deploy_parity.py asserts the two stay in step).
-HARNESS_OWNED_PREFIXES: tuple[tuple[str, str], ...] = (("skills", "synced/"), ("skills", "code-map/"))
+# skills/.trash/ is the third: removed skills, not written by this repo, preserved the same way.
+HARNESS_OWNED_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("skills", "synced/"),
+    ("skills", "code-map/"),
+    ("skills", ".trash/"),
+)
 
 
 def is_harness_owned(dirname: str, relpath: str) -> bool:
