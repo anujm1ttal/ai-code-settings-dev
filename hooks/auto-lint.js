@@ -16,6 +16,9 @@ const { execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
+const DEFAULT_TIMEOUT_MS = 15000;
+const TIMEOUT_MS = Number(process.env.AUTO_LINT_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
+
 const LINTER_MAP = {
   '.py': {
     name: 'ruff',
@@ -87,11 +90,19 @@ function runLinter(cmd, args, cwd) {
     const output = execFileSync(cmd, args, {
       cwd,
       encoding: 'utf-8',
-      timeout: 15000, // 15s max
+      timeout: TIMEOUT_MS,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     return { success: true, output: output.trim() };
   } catch (err) {
+    // No exit status means the linter timed out or never started, so there is
+    // no verdict on the file.
+    if (typeof err.status !== 'number') {
+      const reason = err.code === 'ETIMEDOUT'
+        ? `timed out after ${TIMEOUT_MS} ms`
+        : `could not run (${err.code || err.signal})`;
+      return { success: false, notRun: reason };
+    }
     // Linter found issues (non-zero exit) — this is expected
     const stdout = (err.stdout || '').trim();
     const stderr = (err.stderr || '').trim();
@@ -147,7 +158,15 @@ function main() {
     const { cmd, args } = linter.build(filePath, cwd);
     const result = runLinter(cmd, args, cwd);
 
-    if (!result.success && result.output) {
+    if (result.notRun) {
+      process.stdout.write(JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: 'PostToolUse',
+          additionalContext: `Claude Code Auto-Lint (${linter.name}) ${result.notRun}; file not checked.`,
+        },
+      }));
+      logPassSafe({ hook: 'auto-lint', event: 'PostToolUse', tool: data.tool_name, ruleId: 'auto-lint', cwd, sessionId: data.session_id, note: 'linter-did-not-run' });
+    } else if (!result.success && result.output) {
       const count = countIssues(result.output);
       const countLabel = count !== null ? `, ${count} issue${count === 1 ? '' : 's'}` : '';
       const output = {

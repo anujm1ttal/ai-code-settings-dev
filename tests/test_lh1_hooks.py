@@ -57,6 +57,8 @@ def _fake_ruff_env(fake_dir: Path, exit_code: int, stdout_line: str = "") -> dic
         intercept_js.write_text(
             "const entry = process.argv[1] || '';\n"
             "if (!entry.endsWith('auto-lint.js')) {\n"
+            "  const hang = Number(process.env.FAKE_RUFF_SLEEP_MS || 0);\n"
+            "  if (hang) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hang);\n"
             "  if (process.env.FAKE_RUFF_STDOUT) process.stdout.write(process.env.FAKE_RUFF_STDOUT);\n"
             "  process.exit(parseInt(process.env.FAKE_RUFF_EXIT || '0', 10));\n"
             "}\n"
@@ -74,6 +76,7 @@ def _fake_ruff_env(fake_dir: Path, exit_code: int, stdout_line: str = "") -> dic
 
     script = fake_dir / "ruff"
     body = "#!/bin/sh\n"
+    body += '[ -n "$FAKE_RUFF_SLEEP_MS" ] && exec sleep 3\n'
     if stdout_line:
         body += f'echo "{stdout_line}"\n'
     body += f"exit {exit_code}\n"
@@ -103,6 +106,20 @@ def test_auto_lint_clean_file_no_injection(tmp_path: Path):
     result = run_hook("auto-lint.js", payload, env=env)
     assert result.returncode == 0
     assert result.stdout.strip() == ""
+
+
+def test_auto_lint_timeout_reports_not_checked(tmp_path: Path):
+    env = _fake_ruff_env(tmp_path, exit_code=0)
+    env["FAKE_RUFF_SLEEP_MS"] = "3000"
+    env["AUTO_LINT_TIMEOUT_MS"] = "500"
+    payload = json.dumps({"tool_input": {"file_path": "test.py"}, "cwd": str(tmp_path)})
+    result = run_hook("auto-lint.js", payload, env=env)
+    assert result.returncode == 0
+    ctx = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"].lower()
+    assert "not checked" in ctx
+    assert "timed out" in ctx
+    assert "issues found" not in ctx
+    assert "fix before proceeding" not in ctx
 
 
 def test_auto_lint_ruff_absent_fails_open_silently(tmp_path: Path):

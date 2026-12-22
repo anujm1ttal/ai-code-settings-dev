@@ -22,26 +22,12 @@ ai-code-settings/  ──deploy.sh──▶  ~/.claude/  ──inherited──�
 - `GEMINI.md` is intentionally divergent and unmaintained — a stale pre-split mirror for Gemini,
   not deployed. Parity is not tracked; do **not** sync it when `rules/` or `CLAUDE-global.md` change.
 
-## Layout
-
-| Dir / file | What it is |
-|:---|:---|
-| `CLAUDE-global.md` | Deployable global instructions (→ `~/.claude/CLAUDE.md`) |
-| `agents/` | Agent role definitions (`agents.overview.md` = L1 routing) |
-| `rules/common/` | Canonical standards, deployed to `~/.claude/rules/` |
-| `skills/` | On-demand skill modules (`skills.overview.md` = L1 registry) |
-| `commands/` | Slash-command procedures (`*.md`, one per command) |
-| `optional_plugins/` | Native Claude Code plugins (install via marketplace) |
-| `hooks/` | Lifecycle enforcement scripts (see `hooks/README.md`) |
-| `templates/` | Project scaffolds + `CLAUDE.md.template` |
-| `scripts/` | Dev tooling (deploy, model-routing audit, skill-graph) — not deployed |
-| `Artifacts/` | This repo's own project state — **separate private repo**, see Local law |
+`scripts/` is dev tooling and is not deployed.
 
 ## Commands
 
 | Task | Command |
 |:---|:---|
-| Test | `pytest tests/ -v` |
 | Deploy to `~/.claude/` | `bash scripts/deploy.sh` (`--skip-tests` to skip pytest) |
 | Rule-routing table | `python scripts/model_router.py --table` |
 | Verify routing honored | `python scripts/model_routing_audit.py --violations-only` |
