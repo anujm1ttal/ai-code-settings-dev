@@ -155,7 +155,21 @@ def test_unmanaged_code_map_is_not_drift(tmp_path: Path) -> None:
     assert report.has_loss is False
 
 
-@pytest.mark.parametrize("relpath", ["skills/other-skill/SKILL.md", "skills/code-map-evil/SKILL.md"])
+def test_unmanaged_trash_is_not_drift(tmp_path: Path) -> None:
+    """skills/.trash/ holds removed skills and is not written by this repo."""
+    dest_root = tmp_path / "dest"
+    _write(dest_root / "skills" / ".trash" / "id" / "old-skill" / "SKILL.md", b"removed\n")
+
+    report = vdp.build_report(tmp_path / "source", dest_root)
+
+    assert report.mismatches == ()
+    assert report.has_loss is False
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    ["skills/other-skill/SKILL.md", "skills/code-map-evil/SKILL.md", "skills/.trash-evil/SKILL.md"],
+)
 def test_unmanaged_exclusion_is_scoped_not_a_glob(tmp_path: Path, relpath: str) -> None:
     source_root = tmp_path / "source"
     dest_root = tmp_path / "dest"
@@ -173,6 +187,8 @@ def test_deploy_sh_preserves_every_unmanaged_skill_prefix() -> None:
     deploy = (REPO_ROOT / "scripts" / "deploy.sh").read_text(encoding="utf-8")
     assert ("skills", "code-map/") in vdp.HARNESS_OWNED_PREFIXES
     assert "--preserve code-map/" in deploy
+    assert ("skills", ".trash/") in vdp.HARNESS_OWNED_PREFIXES
+    assert "--preserve .trash/" in deploy
 
 
 # --------------------------------------------------------------------- replay control
