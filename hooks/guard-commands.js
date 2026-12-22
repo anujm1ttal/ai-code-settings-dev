@@ -157,7 +157,9 @@ function referencesLicensedSourceRoot(command) {
 // (`-C <path>`, `-c k=v`, `--git-dir[=]<p>`, `--no-pager`, ...). Without it
 // `git -C Artifacts reset --hard` slipped past every `git\s+reset` pattern.
 // The zero-option form is a subset, so every command denied before stays denied.
-const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"']+)`;
+// An unquoted option value never starts with `-`: allowing it made `--git-dir
+// --git-dir ...` parse two ways per repeat and backtrack past the hook limit.
+const GIT_ARG = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`;
 const GIT_OPT =
   String.raw`(?:-[Cc]\s+${GIT_ARG}|--(?:git-dir|work-tree|namespace|exec-path|config-env)(?:=${GIT_ARG}|\s+${GIT_ARG})|--[a-z][a-z-]*|-[pP])`;
 const GIT = String.raw`git(?:\s+${GIT_OPT})*\s+`;
@@ -175,7 +177,8 @@ const hasDotDot = (p) => /(^|[\\/])\.\.([\\/]|$)/.test(p);
 function gitCleanForceDirs(command) {
   const re = new RegExp(GIT + String.raw`clean\b([^\n;&|]*)`, 'g');
   for (const m of command.matchAll(re)) {
-    const tokens = m[1].split(/\s+/).filter(Boolean);
+    // Quotes, parens and redirects end a flag too (`(git clean -fd)`).
+    const tokens = m[1].split(/[\s()<>"'`]+/).filter(Boolean);
     const shortFlags = tokens.filter((t) => /^-[A-Za-z]+$/.test(t)).join('');
     const force = shortFlags.includes('f') || tokens.includes('--force');
     if (force && shortFlags.includes('d')) return true;
@@ -214,25 +217,35 @@ const TEMP_PURGE_PATH = /^(?:(?:\.[\\/])?|(?:[A-Za-z]:|[\\/])[\w.@+:\\/-]*[\\/])
 
 function isTempPurgePath(token) {
   const p = stripQuotes(token);
-  return !hasDotDot(p) && TEMP_PURGE_PATH.test(p);
+  if (hasDotDot(p) || !TEMP_PURGE_PATH.test(p)) return false;
+  // Something must be named below Temp/: `Temp/.` and `Temp/...` are Temp itself.
+  const below = p.split(/Artifacts[\\/]Temp[\\/]/i).pop().split(/[\\/]/);
+  return below.some((s) => !/^\.*$/.test(s)) && !below.some((s) => /^\.{2,}$/.test(s));
 }
 
+// Parameters that take no value or take the path itself. Any other one (-Exclude,
+// -Filter, ...) can swallow a Temp path and leave the real target unnamed.
+const PS_PURGE_PARAMS = new Set(['-recurse', '-force', '-path', '-literalpath']);
+// The only commands allowed to share a line with a purge. A deny-list of delete
+// aliases and .NET calls could never be complete.
+const PS_PURGE_COMPANIONS = /^(?:Write-Output|Write-Host|echo|Test-Path|Get-ChildItem|Set-Location|cd)\b[^$@(){}`]*$/i;
+const SINGLE_PIPE = /(^|[^|])\|(?!\|)/;
+
 function psPurgeIsTempOnly(command) {
+  // Pipeline input gives Remove-Item targets that are not on its own line.
+  if (SINGLE_PIPE.test(command)) return false;
   let sawRemoveItem = false;
   for (const segment of commandSegments(command)) {
-    if (!/Remove-Item\b/i.test(segment)) {
-      // -Recurse/-Force outside any Remove-Item segment: not provably the purge.
-      if (/-Recurse\b|-Force\b/i.test(segment)) return false;
+    const [name, ...args] = segment.split(/\s+/);
+    if (name.toLowerCase() !== 'remove-item') {
+      if (!PS_PURGE_COMPANIONS.test(segment)) return false;
       continue;
     }
     sawRemoveItem = true;
-    const tokens = segment.split(/\s+/).slice(1);
-    if (segment.split(/\s+/)[0].toLowerCase() !== 'remove-item') return false;
     const paths = [];
-    for (const t of tokens) {
-      if (/^-[A-Za-z]+$/.test(t)) continue; // a plain parameter name
-      if (t.startsWith('-')) return false; // `-Recurse:$true`, `-x:y`: unproven
-      paths.push(t);
+    for (const arg of args) {
+      if (!arg.startsWith('-')) paths.push(arg);
+      else if (!PS_PURGE_PARAMS.has(arg.toLowerCase())) return false;
     }
     if (paths.length === 0 || !paths.every(isTempPurgePath)) return false;
   }
@@ -273,7 +286,12 @@ const BLOCKED_PATTERNS = [
   // Git destructive operations (allow --force-with-lease)
   { pattern: new RegExp(GIT + String.raw`push\b[^\n]*(--force\b(?!-with-lease)|\s-f\b)`), reason: 'Force push. Use --force-with-lease instead.' },
   { pattern: new RegExp(GIT + String.raw`reset\s+[^\n]*--hard`), reason: 'git reset --hard discards uncommitted changes.' },
-  { pattern: { test: gitCleanForceDirs }, reason: 'git clean -fd removes untracked files and directories permanently.' },
+  // The plain-text form is kept beside the flag parser so wrapped commands the
+  // parser cannot split stay denied.
+  {
+    pattern: { test: (command) => gitCleanForceDirs(command) || /git\s+clean\s+-[a-zA-Z]*f[a-zA-Z]*d/.test(command) },
+    reason: 'git clean -fd removes untracked files and directories permanently.',
+  },
 
   // Recursive delete of project state or the repo itself (SEC-1 T2)
   { pattern: { test: rmRecursiveOnProtectedRoot }, reason: 'Recursive delete of Artifacts/ or .git (project state / repository history).' },

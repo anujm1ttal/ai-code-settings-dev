@@ -313,6 +313,51 @@ def test_temp_allowance_does_not_widen(command):
     assert_denied(command, expect_reason="PowerShell recursive force delete")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # F1: a Temp path handed to another parameter, or pipeline input.
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Exclude Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Filter Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Include Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -ErrorVariable Artifacts/Temp/x",
+        "Get-ChildItem src | Remove-Item -Recurse -Force -Path Artifacts/Temp/x",
+        "Remove-Item -Recurse -Force -Exclude Artifacts/Temp/x",
+        # F3: the purge must not vouch for another command on the same line.
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; ri -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; rm -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; [IO.Directory]::Delete('src', $true)",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; Write-Output $(ri -r -fo src)",
+        # F5: these name Temp/ itself, not something under it.
+        "Remove-Item -Recurse -Force Artifacts/Temp/",
+        "Remove-Item -Recurse -Force Artifacts/Temp/.",
+        "Remove-Item -Recurse -Force Artifacts/Temp/...",
+    ],
+)
+def test_temp_allowance_rejects_audit_bypasses(command):
+    assert_denied(command, expect_reason="PowerShell recursive force delete")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -c "git clean -fd"',
+        "(git clean -fd)",
+        "echo $(git clean -fd)",
+        "git clean -fd>log.txt",
+        'pwsh -Command "git clean -fdx"',
+        "(git -C Artifacts clean -df)",
+    ],
+)
+def test_git_clean_denied_when_wrapped(command):
+    assert_denied(command, expect_reason="git clean")
+
+
+def test_guard_stays_fast_on_repeated_git_options():
+    # F4: ambiguous option parsing backtracked exponentially past the hook limit.
+    assert_allowed("git " + "--git-dir " * 40 + "status")
+
+
 def test_guard_commands_fails_open_on_malformed_input():
     result = run_hook("guard-commands.js", "{not json")
     assert result.returncode == 0
