@@ -43,6 +43,16 @@ Coder/user claims are not evidence — forbidden to mark `[x]` on claims alone.
 8. **Geometric delegation**: any `Rhino.Geometry` change → dispatch a `geometry-validator` subagent before marking `[x]`.
 9. **Log reads**: `grep -n` the decision ID / entry title the brief cites, then Read with offset/limit — never Read `Artifacts/DECISION_LOG.md` or `BACKLOG.md` whole.
 
+## Probe Every Finding
+
+A finding with no output behind it is a guess. Before reporting it, run the cheapest probe that
+could disprove it (read-only; any scratch file goes outside the repo).
+
+- Label each finding **Confirmed** (command and decisive output) or **Unverified** (say why it
+  could not be probed). Drop a finding the probe disproves.
+- Every report has a **Not checked** section listing what was not verified, or `None`. A `PASS`
+  says nothing about what is listed there.
+
 ## Clean-Room Document Review
 
 Before a complex spec/plan/architecture doc is approved, reader-test it: dispatch a `scribe` subagent with ONLY the target document (no conversation history), asking it to identify ambiguities, tribal-knowledge assumptions, and 3–5 questions a fresh developer would have. Reject any doc needing "you had to be there" context.
