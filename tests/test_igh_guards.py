@@ -341,6 +341,37 @@ def test_temp_allowance_rejects_audit_bypasses(command):
 @pytest.mark.parametrize(
     "command",
     [
+        # R1: a separator inside quotes must not hide the real target.
+        'Remove-Item -Recurse -Force "Artifacts/Temp/x;echo /../../../src"',
+        'Remove-Item -Recurse -Force Artifacts/Temp/x";echo ",src',
+        "Remove-Item -Recurse -Force Artifacts/Temp/x';echo ',src",
+        'Remove-Item -Recurse -Force "Artifacts/Temp/x&cd /../../../src"',
+        # R2: PowerShell reads a lone CR as a new line; `cd#` is not `cd`.
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; echo hi\rri -r -fo src",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x; cd# src",
+        # Dot-dot look-alikes below Temp/.
+        "Remove-Item -Recurse -Force Artifacts/Temp/..*",
+        "Remove-Item -Recurse -Force Artifacts/Temp/x/..:/y",
+    ],
+)
+def test_temp_allowance_rejects_reaudit_bypasses(command):
+    assert_denied(command, expect_reason="PowerShell recursive force delete")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'Remove-Item -Recurse -Force "Artifacts/Temp/a"',
+        "Remove-Item -Recurse -Force Artifacts/Temp/a\r\nWrite-Output 'done'",
+    ],
+)
+def test_temp_purge_still_passes_quoted_and_crlf(command):
+    assert_allowed(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         'bash -c "git clean -fd"',
         "(git clean -fd)",
         "echo $(git clean -fd)",

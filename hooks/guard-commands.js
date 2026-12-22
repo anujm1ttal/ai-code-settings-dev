@@ -220,7 +220,8 @@ function isTempPurgePath(token) {
   if (hasDotDot(p) || !TEMP_PURGE_PATH.test(p)) return false;
   // Something must be named below Temp/: `Temp/.` and `Temp/...` are Temp itself.
   const below = p.split(/Artifacts[\\/]Temp[\\/]/i).pop().split(/[\\/]/);
-  return below.some((s) => !/^\.*$/.test(s)) && !below.some((s) => /^\.{2,}$/.test(s));
+  // Dot-dot look-alikes (`..*`, `..:`) and stream/drive colons are unproven too.
+  return below.some((s) => !/^\.*$/.test(s)) && !below.some((s) => /^\.\.|:/.test(s));
 }
 
 // Parameters that take no value or take the path itself. Any other one (-Exclude,
@@ -228,14 +229,18 @@ function isTempPurgePath(token) {
 const PS_PURGE_PARAMS = new Set(['-recurse', '-force', '-path', '-literalpath']);
 // The only commands allowed to share a line with a purge. A deny-list of delete
 // aliases and .NET calls could never be complete.
-const PS_PURGE_COMPANIONS = /^(?:Write-Output|Write-Host|echo|Test-Path|Get-ChildItem|Set-Location|cd)\b[^$@(){}`]*$/i;
+const PS_PURGE_COMPANIONS = /^(?:Write-Output|Write-Host|echo|Test-Path|Get-ChildItem|Set-Location|cd)(?=\s|$)[^$@(){}`]*$/i;
 const SINGLE_PIPE = /(^|[^|])\|(?!\|)/;
 
 function psPurgeIsTempOnly(command) {
   // Pipeline input gives Remove-Item targets that are not on its own line.
   if (SINGLE_PIPE.test(command)) return false;
+  // PowerShell ends a line at a lone CR; commandSegments does not.
+  if (/\r(?!\n)/.test(command)) return false;
   let sawRemoveItem = false;
   for (const segment of commandSegments(command)) {
+    // An unpaired quote means the split cut through a quoted string.
+    if (['"', "'"].some((q) => segment.split(q).length % 2 === 0)) return false;
     const [name, ...args] = segment.split(/\s+/);
     if (name.toLowerCase() !== 'remove-item') {
       if (!PS_PURGE_COMPANIONS.test(segment)) return false;
